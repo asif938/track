@@ -10,7 +10,9 @@ import Reports from './Reports'
 import Budget from './Budget'
 import Accounts from './Accounts'
 import AddSheet from './AddSheet'
-import { startSync } from './sync'
+import { startSync, useSyncStatus } from './sync'
+import LoginScreen from './LoginScreen'
+import InstallButton from './InstallButton'
 import { SyncBadge } from './SyncCard'
 
 type Tab = 'home' | 'txs' | 'reports' | 'budget' | 'accounts'
@@ -61,8 +63,10 @@ export default function App() {
 
   const accounts = useLiveQuery(() => db.accounts.toArray(), [], [])
   const txs = useLiveQuery(() => db.txs.toArray(), [], [])
+  const { auth } = useSyncStatus()
 
-  if (!ready) return null
+  if (!ready || auth === 'loading') return null
+  if (auth === 'out' || auth === 'recovery') return <LoginScreen key={auth} recovery={auth === 'recovery'} />
 
   if (appLocked) {
     return (
@@ -108,6 +112,7 @@ export default function App() {
         </div>
         <Books space={space} onPick={openSpace} className="flex-col" />
         <SyncBadge />
+        <InstallButton variant="wide" />
         {!personalLocked && (
           <>
             <button onClick={() => setAdding(true)} className="btn btn-main w-full shrink-0 !px-2">
@@ -130,6 +135,7 @@ export default function App() {
 
       <header className="flex shrink-0 items-center gap-2 px-4 pb-1 pt-[max(.75rem,env(safe-area-inset-top))] md:hidden">
         <Books space={space} onPick={openSpace} className="flex-1" />
+        <InstallButton variant="icon" />
         {!personalLocked && (
           <button onClick={() => setTab('accounts')} aria-label="Accounts and settings" aria-current={tab === 'accounts' ? 'page' : undefined}
             className={`glass grid h-12 w-12 shrink-0 place-items-center rounded-full ${tab === 'accounts' ? 'text-cover' : 'text-muted'}`}>

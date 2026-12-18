@@ -10,8 +10,13 @@ export const supabase = () => client
 
 // ---- status, readable from React ----
 export type SyncState = 'off' | 'idle' | 'syncing' | 'offline' | 'error' | 'other-account'
-export interface SyncStatus { state: SyncState; email?: string; lastSync?: number; error?: string }
-let status: SyncStatus = { state: 'off' }
+// auth: 'loading' until we know; 'recovery' after opening a password-reset link
+export type AuthState = 'loading' | 'in' | 'out' | 'recovery'
+export interface SyncStatus { state: SyncState; auth: AuthState; email?: string; lastSync?: number; error?: string }
+// A signed-in session is kept in localStorage. Offline, an expired token cannot be refreshed,
+// but the person is still signed in on this device and must not be sent to the login page.
+const storedSession = () => Object.keys(localStorage).some((k) => k.startsWith('sb-') && k.endsWith('-auth-token'))
+let status: SyncStatus = { state: 'off', auth: syncConfigured ? (storedSession() ? 'in' : 'loading') : 'in' }
 const listeners = new Set<() => void>()
 function setStatus(s: Partial<SyncStatus>) { status = { ...status, ...s }; listeners.forEach((l) => l()) }
 export const useSyncStatus = () => useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l) }, () => status)
@@ -40,7 +45,7 @@ export function syncNow(): Promise<void> {
 async function round() {
   if (!client) return setStatus({ state: 'off' })
   const { data: { session } } = await client.auth.getSession()
-  if (!session) return setStatus({ state: 'off', email: undefined })
+  if (!session) return setStatus({ state: 'off' })
   setStatus({ email: session.user.email })
   if (!navigator.onLine) return setStatus({ state: 'offline' })
 
@@ -134,9 +139,14 @@ export function startSync() {
   started = true
   getMeta<number>('lastSync').then((lastSync) => setStatus({ lastSync }))
   client.auth.onAuthStateChange((event, session) => {
-    // run outside the auth callback; calling Supabase from inside it can stall
-    if (session) setTimeout(() => void syncNow(), 0)
-    else if (event === 'SIGNED_OUT' || event === 'INITIAL_SESSION') setStatus({ state: 'off', email: undefined })
+    if (event === 'PASSWORD_RECOVERY') return setStatus({ auth: 'recovery', email: session?.user.email })
+    if (session) {
+      if (status.auth !== 'recovery') setStatus({ auth: 'in', email: session.user.email })
+      // run outside the auth callback; calling Supabase from inside it can stall
+      setTimeout(() => void syncNow(), 0)
+    } else if (event === 'SIGNED_OUT' || !storedSession()) {
+      setStatus({ state: 'off', auth: 'out', email: undefined })
+    }
   })
   let timer: ReturnType<typeof setTimeout> | undefined
   window.addEventListener(CHANGED, () => { clearTimeout(timer); timer = setTimeout(() => void syncNow(), 1500) })
@@ -156,7 +166,20 @@ export async function signUp(email: string, password: string) {
   if (error) throw new Error(error.message)
   return !data.session // true when the email has to be confirmed first
 }
-export async function signOut() { await client!.auth.signOut() }
+export async function signOut() {
+  // scope 'local' works offline too; it only forgets the session on this device
+  await client!.auth.signOut({ scope: 'local' })
+  setStatus({ state: 'off', auth: 'out', email: undefined })
+}
+export async function sendReset(email: string) {
+  const { error } = await client!.auth.resetPasswordForEmail(email, { redirectTo: location.origin })
+  if (error) throw new Error(error.message)
+}
+export async function setNewPassword(password: string) {
+  const { error } = await client!.auth.updateUser({ password })
+  if (error) throw new Error(error.message)
+  setStatus({ auth: 'in' })
+}
 
 // Wipes this device (not the cloud) and reloads with the starter accounts.
 export async function eraseThisDevice() {
